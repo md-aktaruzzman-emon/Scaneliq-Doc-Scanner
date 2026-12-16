@@ -198,14 +198,14 @@ class SubscriptionService {
 
   PlayBillingAdapter _adapter() => _billingAdapter ??= LivePlayBillingAdapter();
 
-  Future<void> init() async {
+  Future<void> init({DateTime? now}) async {
     final prefs = await _getPrefs();
     final saved = prefs.getString(_prefTier);
     _tier = SubscriptionTier.values.firstWhere(
       (t) => t.name == saved,
       orElse: () => SubscriptionTier.free,
     );
-    await _resetQuotaIfNewDay(prefs);
+    await _resetQuotaIfNewDay(prefs, now: now);
   }
 
   Future<void> connectPlayStoreBilling() async {
@@ -371,7 +371,7 @@ class SubscriptionService {
     QuotaFeature feature, {
     DateTime? now,
   }) async {
-    await init();
+    await init(now: now);
     final prefs = await _getPrefs();
     final counts = await _resetQuotaIfNewDay(prefs, now: now);
     final used = counts[feature.name] ?? 0;

@@ -32,11 +32,15 @@ class _PageProcessingOutput {
   final Uint8List jpegBytes;
   final int width;
   final int height;
+  final int sourceWidth;
+  final int sourceHeight;
 
   _PageProcessingOutput({
     required this.jpegBytes,
     required this.width,
     required this.height,
+    required this.sourceWidth,
+    required this.sourceHeight,
   });
 }
 
@@ -51,6 +55,8 @@ List<_PageProcessingOutput> _processPagesInIsolate(
       throw Exception('Failed to decode image');
     }
     var processed = PdfService.applyEditRecipe(decoded, input.recipe);
+    final int sourceWidth = processed.width;
+    final int sourceHeight = processed.height;
     if (input.maxEdgePx > 0 &&
         (processed.width > input.maxEdgePx ||
             processed.height > input.maxEdgePx)) {
@@ -66,6 +72,8 @@ List<_PageProcessingOutput> _processPagesInIsolate(
         jpegBytes: encoded,
         width: processed.width,
         height: processed.height,
+        sourceWidth: sourceWidth,
+        sourceHeight: sourceHeight,
       ),
     );
   }
@@ -183,6 +191,42 @@ class PdfService {
     );
   }
 
+  /// Maps an OCR bounding box (measured in pre-resize source image pixel
+  /// coordinates) into PDF page coordinates within the fitted image box.
+  @visibleForTesting
+  static ({double left, double top, double width, double height})
+  mapOcrBoxToPdfPage({
+    required OcrBoundingBox box,
+    required int sourceWidth,
+    required int sourceHeight,
+    required double dx,
+    required double dy,
+    required double renderedWidth,
+    required double renderedHeight,
+    required double pageWidth,
+    required double pageHeight,
+  }) {
+    final double safeSourceW = sourceWidth > 0 ? sourceWidth.toDouble() : 1.0;
+    final double safeSourceH = sourceHeight > 0 ? sourceHeight.toDouble() : 1.0;
+
+    final double scaledX = dx + (box.left / safeSourceW) * renderedWidth;
+    final double scaledY = dy + (box.top / safeSourceH) * renderedHeight;
+    final double scaledW = (box.width / safeSourceW) * renderedWidth;
+    final double scaledH = (box.height / safeSourceH) * renderedHeight;
+
+    final double clampedLeft = scaledX.clamp(0.0, pageWidth);
+    final double clampedTop = scaledY.clamp(0.0, pageHeight);
+    final double maxW = (pageWidth - clampedLeft).clamp(4.0, pageWidth);
+    final double maxH = (pageHeight - clampedTop).clamp(4.0, pageHeight);
+
+    return (
+      left: clampedLeft,
+      top: clampedTop,
+      width: scaledW.clamp(4.0, maxW),
+      height: scaledH.clamp(4.0, maxH),
+    );
+  }
+
   /// Generates a validated multi-page PDF with optional Searchable PDF OCR text layer
   static Future<File> generatePdf({
     required ScannedDocument document,
@@ -272,10 +316,17 @@ class PdfService {
 
       for (final box in boxes) {
         if (box.text.trim().isEmpty) continue;
-        final scaledX = dx + (box.left / out.width) * renderedW;
-        final scaledY = dy + (box.top / out.height) * renderedH;
-        final scaledW = (box.width / out.width) * renderedW;
-        final scaledH = (box.height / out.height) * renderedH;
+        final mapped = mapOcrBoxToPdfPage(
+          box: box,
+          sourceWidth: out.sourceWidth,
+          sourceHeight: out.sourceHeight,
+          dx: dx,
+          dy: dy,
+          renderedWidth: renderedW,
+          renderedHeight: renderedH,
+          pageWidth: pageWidth,
+          pageHeight: pageHeight,
+        );
 
         // Preserve genuine Unicode (e.g. Bengali U+0980..U+09FF) when Unicode TTF is available;
         // otherwise safely degrade to Latin-1 Helvetica fallback so PDF synthesis never throws.
@@ -295,11 +346,11 @@ class PdfService {
 
         textOverlays.add(
           pw.Positioned(
-            left: scaledX.clamp(0.0, pageWidth),
-            top: scaledY.clamp(0.0, pageHeight),
+            left: mapped.left,
+            top: mapped.top,
             child: pw.SizedBox(
-              width: scaledW.clamp(4.0, pageWidth),
-              height: scaledH.clamp(4.0, pageHeight),
+              width: mapped.width,
+              height: mapped.height,
               child: pw.Opacity(
                 opacity: 0.0,
                 child: pw.Text(
@@ -307,7 +358,10 @@ class PdfService {
                   softWrap: false,
                   style: pw.TextStyle(
                     font: boxFont,
-                    fontSize: (scaledH * 0.75).clamp(4.0, 48.0),
+                    fontFallback: boxFont != null
+                        ? [pw.Font.helvetica()]
+                        : const [],
+                    fontSize: (mapped.height * 0.75).clamp(4.0, 48.0),
                   ),
                 ),
               ),
