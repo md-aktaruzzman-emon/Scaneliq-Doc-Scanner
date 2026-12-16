@@ -465,7 +465,10 @@ class OcrService {
     // Fix common OCR artifacts around Bengali punctuation
     normalized = normalized.replaceAll(RegExp(r'[ \t]+।'), '।');
     normalized = normalized.replaceAll(RegExp(r'\|(?=\s|$)'), '।');
-    normalized = normalized.replaceAll(RegExp(r'[ \t]+([,;:])'), r'$1');
+    normalized = normalized.replaceAllMapped(
+      RegExp(r'[ \t]+([,;:])'),
+      (match) => match.group(1)!,
+    );
     // Collapse multiple spaces inside lines without losing newlines
     normalized = normalized
         .split('\n')

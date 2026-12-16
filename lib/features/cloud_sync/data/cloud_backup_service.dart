@@ -500,11 +500,15 @@ class CloudBackupService {
             final base = p.basename(map['export_path'] as String);
             map['export_path'] = p.join(exportsDir.path, base);
           }
-          await txn.insert(
+          final updated = await txn.update(
             'documents',
             map,
-            conflictAlgorithm: ConflictAlgorithm.replace,
+            where: 'id = ?',
+            whereArgs: [map['id']],
           );
+          if (updated == 0) {
+            await txn.insert('documents', map);
+          }
           restoredDocs++;
         }
 

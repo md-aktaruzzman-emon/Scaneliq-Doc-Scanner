@@ -122,13 +122,19 @@ class _ReviewPagesScreenState extends ConsumerState<ReviewPagesScreen> {
         pageFormatOption: _pageFormatOption,
       );
 
+      final orderedPages = [
+        for (int i = 0; i < session.pages.length; i++)
+          session.pages[i].copyWith(pageOrder: i),
+      ];
       final finalizedDoc = doc.copyWith(
         exportPath: pdfFile.path,
+        pageCount: orderedPages.length,
+        pages: orderedPages,
         isDraft: false,
       );
       await AppDatabaseService.instance.saveDocumentWithPages(
         finalizedDoc,
-        session.pages,
+        orderedPages,
       );
 
       if (ocrTexts.isNotEmpty) {

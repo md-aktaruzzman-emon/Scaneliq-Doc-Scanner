@@ -28,7 +28,8 @@ enum EditTab { crop, enhance, filter, adjust, rotate }
 /// per-page Undo/Redo history, and Multi-Page session switching & reordering.
 class EditPageScreen extends ConsumerStatefulWidget {
   final DocumentPage page;
-  final void Function(EditRecipe recipe) onApply;
+  final FutureOr<void> Function(EditRecipe recipe) onApply;
+  final FutureOr<void> Function(List<DocumentPage> pages)? onApplyPages;
   final List<DocumentPage>? pages;
   final int? initialPageIndex;
   final EditTab initialTab;
@@ -37,6 +38,7 @@ class EditPageScreen extends ConsumerStatefulWidget {
     super.key,
     required this.page,
     required this.onApply,
+    this.onApplyPages,
     this.pages,
     this.initialPageIndex,
     this.initialTab = EditTab.filter,
@@ -418,8 +420,14 @@ class _EditPageScreenState extends ConsumerState<EditPageScreen> {
     setState(() => _isSaving = true);
 
     try {
-      if (_editablePages.length == 1) {
-        widget.onApply(_recipe);
+      if (widget.onApplyPages != null) {
+        final normalizedPages = [
+          for (int i = 0; i < _editablePages.length; i++)
+            _editablePages[i].copyWith(pageOrder: i),
+        ];
+        await widget.onApplyPages!(normalizedPages);
+      } else if (_editablePages.length == 1) {
+        await widget.onApply(_recipe);
       } else {
         final sessionNotifier = ref.read(scanSessionProvider.notifier);
         final sessionState = ref.read(scanSessionProvider);
@@ -435,7 +443,7 @@ class _EditPageScreenState extends ConsumerState<EditPageScreen> {
             (p) => p.id == widget.page.id,
             orElse: () => _activePage,
           );
-          widget.onApply(initialTarget.editRecipe);
+          await widget.onApply(initialTarget.editRecipe);
         }
       }
 

@@ -673,6 +673,26 @@ class AppDatabaseService {
 
     final db = await database;
     final now = DateTime.now();
+    final existing = await db.query(
+      'tags',
+      where: 'name = ?',
+      whereArgs: [trimmed],
+      limit: 1,
+    );
+    if (existing.isNotEmpty) {
+      final existingTag = DocumentTag.fromMap(existing.first);
+      await db.update(
+        'tags',
+        {
+          'color': colorValue,
+          'modified_at': now.millisecondsSinceEpoch,
+        },
+        where: 'id = ?',
+        whereArgs: [existingTag.id],
+      );
+      return existingTag.copyWith(colorValue: colorValue, modifiedAt: now);
+    }
+
     final tag = DocumentTag(
       id: const Uuid().v4(),
       name: trimmed,
@@ -681,11 +701,7 @@ class AppDatabaseService {
       modifiedAt: now,
     );
 
-    await db.insert(
-      'tags',
-      tag.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.insert('tags', tag.toMap());
     return tag;
   }
 
@@ -972,15 +988,32 @@ class AppDatabaseService {
   // DOCUMENT SAVING & RETRIEVAL WITH FILTERS
   // ===========================================================================
 
+  /// Upserts a document row in place without triggering SQLite
+  /// `INSERT OR REPLACE` (`DELETE` + `INSERT`), which would cascade-delete
+  /// child rows in `pages`, `document_tags`, `document_ocr`, and
+  /// `document_bookmarks` via `ON DELETE CASCADE`.
+  Future<void> _upsertDocumentRow(
+    DatabaseExecutor executor,
+    Map<String, dynamic> row,
+  ) async {
+    final updated = await executor.update(
+      'documents',
+      row,
+      where: 'id = ?',
+      whereArgs: [row['id']],
+    );
+    if (updated == 0) {
+      await executor.insert('documents', row);
+    }
+  }
+
   /// Inserts or updates a document record directly (e.g. for PDF tools exports or imports)
   Future<void> saveDocument(ScannedDocument doc) async {
     final db = await database;
-    await db.insert(
-      'documents',
-      doc.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-    await _syncDocumentFts(db, doc.id);
+    await db.transaction((txn) async {
+      await _upsertDocumentRow(txn, doc.toMap());
+      await _syncDocumentFts(txn, doc.id);
+    });
   }
 
   /// Inserts or updates a document and its pages atomically in a transaction
@@ -990,14 +1023,13 @@ class AppDatabaseService {
   ) async {
     final db = await database;
     await db.transaction((txn) async {
-      await txn.insert(
-        'documents',
+      await _upsertDocumentRow(
+        txn,
         doc
             .copyWith(
               pageCount: pages.isNotEmpty ? pages.length : doc.pageCount,
             )
             .toMap(),
-        conflictAlgorithm: ConflictAlgorithm.replace,
       );
 
       // Re-insert ordered pages

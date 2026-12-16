@@ -56,6 +56,7 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
   late ScannedDocument _activeDoc;
   int _currentPage = 1;
   int _totalPages = 1;
+  int _pdfRevision = 0;
   double _zoomFactor = 1.0;
 
   bool _isGeneratingPdf = false;
@@ -104,8 +105,29 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
   }
 
   Future<void> _loadInitialMetadata() async {
+    await _hydratePagesIfNeeded();
     await Future.wait([_refreshPageCountAndTextLayer(), _loadBookmarks()]);
     await _autoEnsurePdfExists();
+  }
+
+  Future<void> _hydratePagesIfNeeded() async {
+    if (_activeDoc.pages.isNotEmpty) return;
+    try {
+      final loaded = await AppDatabaseService.instance.getDocument(
+        _activeDoc.id,
+      );
+      if (loaded != null && loaded.pages.isNotEmpty && mounted) {
+        setState(() {
+          _activeDoc = _activeDoc.copyWith(
+            pages: loaded.pages,
+            pageCount: loaded.pages.length,
+          );
+          if (_totalPages < loaded.pages.length) {
+            _totalPages = loaded.pages.length;
+          }
+        });
+      }
+    } catch (_) {}
   }
 
   Future<List<DocumentBookmark>> _loadBookmarks() async {
@@ -215,6 +237,7 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
 
       if (mounted) {
         setState(() {
+          _pdfRevision++;
           _isGeneratingPdf = false;
           _showFallbackImageViewer = false;
         });
@@ -295,6 +318,7 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
 
     if (mounted) {
       setState(() {
+        _pdfRevision++;
         _activeDoc = updatedDoc;
         if (count > 0) _totalPages = count;
         _currentPage = _currentPage.clamp(1, _totalPages);
@@ -483,6 +507,7 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
       return;
     }
 
+    bool didSave = false;
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
@@ -495,16 +520,45 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
             final target = pages[idx];
             final updatedPages = List<DocumentPage>.from(pages);
             updatedPages[idx] = target.copyWith(editRecipe: newRecipe);
-            _activeDoc = _activeDoc.copyWith(pages: updatedPages);
+            _activeDoc = _activeDoc.copyWith(
+              pages: updatedPages,
+              pageCount: updatedPages.length,
+              modifiedAt: DateTime.now(),
+            );
             await AppDatabaseService.instance.saveDocumentWithPages(
               _activeDoc,
               updatedPages,
             );
+            didSave = true;
+          },
+          onApplyPages: (updatedPages) async {
+            if (updatedPages.isEmpty) return;
+            final updatedDoc = _activeDoc.copyWith(
+              pages: updatedPages,
+              pageCount: updatedPages.length,
+              modifiedAt: DateTime.now(),
+            );
+            await AppDatabaseService.instance.saveDocumentWithPages(
+              updatedDoc,
+              updatedPages,
+            );
+            if (mounted) {
+              setState(() {
+                _activeDoc = updatedDoc;
+                _totalPages = updatedPages.length;
+                _currentPage = _currentPage.clamp(1, _totalPages);
+              });
+            } else {
+              _activeDoc = updatedDoc;
+            }
+            didSave = true;
           },
         ),
       ),
     );
-    await _regeneratePdf();
+    if (didSave && mounted) {
+      await _regeneratePdf();
+    }
   }
 
   Future<void> _openOrganizer() async {
@@ -1218,6 +1272,7 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
                 ? widget.pdfCanvasBuilder!(context)
                 : PdfViewer.file(
                     file.path,
+                    key: ValueKey('${file.path}#$_pdfRevision'),
                     controller: _pdfController,
                     passwordProvider: () async =>
                         await _promptPassword(context),
